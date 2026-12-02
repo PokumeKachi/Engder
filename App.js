@@ -29,7 +29,7 @@ const MAX_ROTATION = 20
 const MAX_PAN = 0.05
 const MAX_GRAD_OPACITY = 0.25
 
-const API_KEY = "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"
+const API_KEY = ""
 
 const saveData = async (key, value) => {
   try {
