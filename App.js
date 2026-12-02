@@ -94,7 +94,7 @@ export default function App() {
                     words = cached;
                 } else {
                     const response = await fetch(
-                        "https://websites.umich.edu/~jlawler/wordlist",
+                        "https://raw.githubusercontent.com/jeremy-rifkin/Wordlist/refs/heads/master/master.txt",
                     );
 
                     if (!response.ok) {
