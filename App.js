@@ -1,36 +1,46 @@
-import { Dimensions } from "react-native";
-const { width, height } = Dimensions.get("window");
+import React, { useCallback, useEffect, useReducer, useRef } from "react";
+
+import {
+    Dimensions,
+    Platform,
+    StyleSheet,
+    Text,
+    View,
+    PanResponder,
+    Animated,
+} from "react-native";
 
 import { useFonts } from "expo-font";
-import { StatusBar } from "expo-status-bar";
-import { StyleSheet, Text, View } from "react-native";
-import { PanResponder, Animated } from "react-native";
-import React, { useState, useEffect, useRef, useReducer } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { LinearGradient } from "expo-linear-gradient";
 
+// Dimensions
+const { width } = Dimensions.get("window");
+
+// Word data
 let words = null;
 
-let panning = false;
-let viewDef = false;
-
+// Interaction state
 let posX = 0.0;
 let gradRed = 0.0;
 let gradGreen = 0.0;
 let rotation = 0;
 
 let isWord = false;
+
 const normalColor = "#920050";
 let textColor = normalColor;
 
-let word = "Swipe right for the next word, left for definition";
+const initialWord = "Swipe right for the next word, left for definition";
 
+let word = initialWord;
+
+// Constants
 const MAX_ROTATION = 20;
 const MAX_PAN = 0.05;
 const MAX_GRAD_OPACITY = 0.25;
 
-const API_KEY = "";
-
+// Storage
 const saveData = async (key, value) => {
     try {
         await AsyncStorage.setItem(key, JSON.stringify(value));
@@ -45,42 +55,204 @@ const getData = async (key) => {
         return jsonValue != null ? JSON.parse(jsonValue) : null;
     } catch (error) {
         console.error("Error retrieving data:", error);
+        return null;
     }
 };
 
-const fetchData = () => {
-    fetch("https://websites.umich.edu/~jlawler/wordlist")
-        .then((res) => res.text())
-        .then((data) => {
-            words = data.split("\n");
-
-            for (let i = 0; i < words.length; ++i) {
-                if (words[i].length <= 2) {
-                    words.splice(i, 1);
-                }
-            }
-
-            saveData("10000-data", words);
-        });
-};
-
+// Word selection
 const nextWord = () => {
-    word = words[~~(Math.random() * words.length)];
+    if (!Array.isArray(words) || words.length === 0) {
+        return false;
+    }
+
+    word = words[Math.floor(Math.random() * words.length)];
     textColor = "#6200EE";
     isWord = true;
+
+    return true;
 };
 
+// Interpolation
 const lerp = (start, end, alpha) => (1.0 - alpha) * start + alpha * end;
 
 export default function App() {
     const [, forceUpdate] = useReducer((x) => x + 1, 0);
 
+    // Invalidates outstanding dictionary requests
+    // when the user moves to another word or resets.
+    const definitionRequest = useRef(0);
+
+    // Load cached words or download them.
+    useEffect(() => {
+        let cancelled = false;
+
+        const loadWords = async () => {
+            try {
+                const cached = await getData("10000-data");
+
+                if (Array.isArray(cached) && cached.length > 0) {
+                    words = cached;
+                } else {
+                    const response = await fetch(
+                        "https://websites.umich.edu/~jlawler/wordlist",
+                    );
+
+                    if (!response.ok) {
+                        throw new Error(
+                            `Word list request failed: ${response.status}`,
+                        );
+                    }
+
+                    const data = await response.text();
+
+                    words = data
+                        .split(/\r?\n/)
+                        .map((item) => item.trim())
+                        .filter((item) => item.length > 2);
+
+                    await saveData("10000-data", words);
+                }
+
+                if (!cancelled) {
+                    forceUpdate();
+                }
+            } catch (error) {
+                console.error("Error loading words:", error);
+            }
+        };
+
+        loadWords();
+
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
+    // Next word action.
+    const nextWordAndRender = useCallback(() => {
+        definitionRequest.current++;
+
+        if (nextWord()) {
+            forceUpdate();
+        }
+    }, []);
+
+    // Definition action.
+    const showDefinition = useCallback(async () => {
+        // If already viewing a definition, go to another word.
+        if (!isWord) {
+            nextWordAndRender();
+            return;
+        }
+
+        const requestedWord = word;
+        const requestId = ++definitionRequest.current;
+
+        textColor = normalColor;
+        isWord = false;
+
+        forceUpdate();
+
+        try {
+            const response = await fetch(
+                "https://api.dictionaryapi.dev/api/v2/entries/en/" +
+                    encodeURIComponent(requestedWord),
+            );
+
+            if (!response.ok) {
+                throw new Error(
+                    `Dictionary request failed: ${response.status}`,
+                );
+            }
+
+            const data = await response.json();
+
+            const definition =
+                data?.[0]?.meanings?.[0]?.definitions?.[0]?.definition;
+
+            // Ignore outdated responses.
+            if (requestId !== definitionRequest.current) {
+                return;
+            }
+
+            if (typeof definition === "string" && definition.length > 0) {
+                word = definition;
+            } else {
+                nextWord();
+            }
+        } catch (error) {
+            if (requestId === definitionRequest.current) {
+                console.error("Error retrieving definition:", error);
+                nextWord();
+            }
+        }
+
+        if (requestId === definitionRequest.current) {
+            forceUpdate();
+        }
+    }, [nextWordAndRender]);
+
+    // Keyboard controls (web only).
+    useEffect(() => {
+        if (Platform.OS !== "web" || typeof window === "undefined") {
+            return;
+        }
+
+        const handleKeyDown = (event) => {
+            const target = event.target;
+            const tagName = target?.tagName?.toUpperCase();
+
+            // Don't intercept keys while typing in an input.
+            if (
+                target?.isContentEditable ||
+                ["INPUT", "TEXTAREA", "SELECT"].includes(tagName)
+            ) {
+                return;
+            }
+
+            // Avoid repeated actions when holding a key.
+            if (event.repeat) {
+                return;
+            }
+
+            const key = event.key.toLowerCase();
+
+            if (key === "arrowright" || key === "d" || event.code === "Space") {
+                event.preventDefault();
+                nextWordAndRender();
+            } else if (key === "arrowleft" || key === "a") {
+                event.preventDefault();
+                showDefinition();
+            } else if (key === "escape") {
+                event.preventDefault();
+
+                definitionRequest.current++;
+
+                word = initialWord;
+                textColor = normalColor;
+                isWord = false;
+
+                posX = 0;
+                rotation = 0;
+                gradRed = 0;
+                gradGreen = 0;
+
+                forceUpdate();
+            }
+        };
+
+        window.addEventListener("keydown", handleKeyDown);
+
+        return () => {
+            window.removeEventListener("keydown", handleKeyDown);
+        };
+    }, [nextWordAndRender, showDefinition]);
+
+    // Swipe gestures.
     const panResponder = useRef(
         PanResponder.create({
-            onMoveShouldSetPanResponder: () => {
-                panning = true;
-                return true;
-            },
+            onMoveShouldSetPanResponder: () => true,
+
             onPanResponderMove: (event, gestureState) => {
                 const xValue = gestureState.dx;
                 const xRatio = xValue / width;
@@ -109,10 +281,11 @@ export default function App() {
 
                 forceUpdate();
             },
-            onPanResponderRelease: (event, gestureState) => {
-                const xValue = posX;
-                const xRatio = xValue / width;
 
+            onPanResponderRelease: (event, gestureState) => {
+                const xRatio = posX / width;
+
+                // Animate the card back to its original position.
                 const intervalID = setInterval(() => {
                     let update = false;
 
@@ -136,88 +309,27 @@ export default function App() {
                         update = true;
                     }
 
-                    if (!update) clearInterval(intervalID);
+                    if (!update) {
+                        clearInterval(intervalID);
+                    }
 
                     forceUpdate();
                 }, 10);
 
+                // Swipe right: next word.
                 if (xRatio >= MAX_PAN) {
-                    nextWord();
-
-                    forceUpdate();
+                    nextWordAndRender();
                 }
+
+                // Swipe left: definition.
                 if (xRatio <= -MAX_PAN) {
-                    const body = {
-                        model: "gpt-3.5-turbo",
-                        messages: [
-                            {
-                                role: "user",
-                                content:
-                                    "define " +
-                                    word +
-                                    " in english in 7 words say nothing else",
-                            },
-                        ],
-                        temperature: 0.7,
-                    };
-
-                    /*fetch("https://api.openai.com/v1/chat/completions",
-            {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                "Authorization": "Bearer " + API_KEY,
-              },
-              body: JSON.stringify(body),
-            }).then(
-              (res) => {
-                if (res.ok) {
-                  console.log(res)
-                } else {
-                  setWord(words[~~(Math.random() * words.length)])
-                }
-              }
-            )*/
-
-                    if (isWord) {
-                        textColor = normalColor;
-                        fetch(
-                            "https://api.dictionaryapi.dev/api/v2/entries/en/" +
-                                word,
-                        ).then((res) => {
-                            if (res.ok) {
-                                res.json().then((data) => {
-                                    word =
-                                        data[0].meanings[0].definitions[0]
-                                            .definition;
-                                    forceUpdate();
-                                });
-                            } else {
-                                nextWord();
-                            }
-                        });
-
-                        isWord = false;
-                    } else {
-                        nextWord();
-                    }
-
-                    forceUpdate();
+                    showDefinition();
                 }
             },
         }),
     ).current;
 
-    useEffect(() => {
-        getData("10000-data").then((arr) => {
-            words = arr;
-
-            if (words === null) {
-                fetchData();
-            }
-        });
-    }, []);
-
+    // Fonts.
     const [fontsLoaded] = useFonts({
         JetBrains: require("./assets/fonts/JetBrains.ttf"),
         SoftRegular: require("./assets/fonts/SoftRegular.ttf"),
@@ -235,8 +347,9 @@ export default function App() {
                 end={{ x: 1, y: 0 }}
                 style={styles.linearGradient}
                 colors={[
-                    `rgba(255,50,50,${gradRed ? gradRed : 0.0})`,
-                    `transparent','rgba(50,255,50,${gradGreen ? gradGreen : 0.0})`,
+                    `rgba(255,50,50,${gradRed})`,
+                    "transparent",
+                    `rgba(50,255,50,${gradGreen})`,
                 ]}
             />
 
@@ -279,9 +392,10 @@ const styles = StyleSheet.create({
     container: {
         flex: 1,
         backgroundColor: "#9955FF",
-        alignItems: "initial",
+        alignItems: "stretch",
         justifyContent: "center",
     },
+
     linearGradient: {
         flex: 1,
         backgroundColor: "transparent",
